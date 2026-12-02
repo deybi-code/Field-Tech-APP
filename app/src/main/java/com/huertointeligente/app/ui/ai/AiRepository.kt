@@ -3,8 +3,11 @@ package com.huertointeligente.app.ui.ai
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.util.Base64
+import android.util.Log
 import com.huertointeligente.app.data.model.Huerto
 import com.huertointeligente.app.data.model.SensorReading
+import com.huertointeligente.app.domain.Analyzer
+import com.huertointeligente.app.domain.Crops
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -26,16 +29,24 @@ data class AiMessage(
 }
 
 /**
- * Repositorio de la IA Agrónoma Multimodal FieldTech (Visión Real de Imágenes, Voz y Sensores IoT).
+ * Repositorio de la IA Agrónoma Multimodal FieldTech.
+ * Conectado a la API de Groq Cloud para responder de forma abierta, directa y humana a cualquier consulta del usuario.
  */
 class AiRepository {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .callTimeout(60, TimeUnit.SECONDS)
         .build()
 
     private val chatHistory = mutableListOf<JSONObject>()
+
+    fun clearChat() {
+        synchronized(chatHistory) {
+            chatHistory.clear()
+        }
+    }
 
     suspend fun sendMessage(
         userText: String,
@@ -45,25 +56,33 @@ class AiRepository {
         cropName: String
     ): Result<String> = withContext(Dispatchers.IO) {
         val key = AiConfig.GROQ_API_KEY.trim()
-
         val hasRealKey = key.isNotEmpty() &&
                 !key.contains("PON_TU_API_KEY_AQUI") &&
                 !key.contains("PEGA_TU_CLAVE")
 
         if (hasRealKey) {
-            try {
-                val apiResult = callCloudVisionApi(userText, imageBitmap, huerto, reading, cropName, key)
-                if (apiResult.isSuccess) {
-                    return@withContext apiResult
-                }
-            } catch (_: Exception) {
-                // Si falla la nube, se usa el motor local (y se avisa al usuario)
+            Log.d("HuertoDebug", "AiRepository: Enviando consulta a API Groq Cloud...")
+            val apiResult = try {
+                callCloudVisionApi(userText, imageBitmap, huerto, reading, cropName, key)
+            } catch (e: Exception) {
+                val reason = if (e is java.io.IOException) "Sin conexión a internet" else (e.message ?: "Error desconocido")
+                Log.d("HuertoDebug", "AiRepository: Error en llamada API Cloud -> $reason")
+                Result.failure<String>(Exception(reason))
+            }
+            if (apiResult.isSuccess) {
+                val reply = cleanAsterisks(apiResult.getOrThrow())
+                return@withContext Result.success(reply)
+            } else {
+                val err = apiResult.exceptionOrNull()?.message ?: "Error de red"
+                val localReply = generateLocalAgronomicResponse(userText, imageBitmap, huerto, reading, cropName)
+                return@withContext Result.success("🤖 [Modo local - Fallback red: $err]\n\n$localReply")
             }
         }
 
-        kotlinx.coroutines.delay(350)
-        val localReply = generateRealPixelImageAnalysis(userText, imageBitmap, huerto, reading, cropName)
-        val notice = "⚠️ Modo local (sin conexión con la IA en la nube)\n\n"
+        Log.d("HuertoDebug", "AiRepository: No hay API Key configurada en local.properties. Ejecutando Modo Local.")
+        kotlinx.coroutines.delay(300)
+        val localReply = generateLocalAgronomicResponse(userText, imageBitmap, huerto, reading, cropName)
+        val notice = "🤖 [Modo local activo]\n\n"
         Result.success(notice + localReply)
     }
 
@@ -73,40 +92,50 @@ class AiRepository {
         huerto: Huerto?,
         reading: SensorReading?,
         cropName: String,
-        key: String
+        key: String,
+        overrideModel: String? = null
     ): Result<String> {
+        val targetModel = overrideModel ?: if (imageBitmap != null) AiConfig.VISION_MODEL else AiConfig.TEXT_MODEL
         val huertoName = huerto?.name ?: "Lote 1"
         val location = huerto?.location ?: "La Libertad, Perú"
         val sm = reading?.soilMoisture?.let { "%.1f%%".format(it) } ?: "Sin datos"
-        val st = reading?.soilTemp?.let { "%.1f°C".format(it) } ?: "Sin datos"
         val at = reading?.airTemp?.let { "%.1f°C".format(it) } ?: "Sin datos"
         val ah = reading?.airHumidity?.let { "%.1f%%".format(it) } ?: "Sin datos"
+        val vpdVal = reading?.let { Analyzer.vpd(it.airTemp, it.airHumidity) }?.let { "%.2f kPa".format(it) } ?: "Sin datos"
 
         val systemPrompt = """
-            Eres un ingeniero agrónomo humano y cercano llamado "Asesor FieldTech".
-            Analizas detalladamente las fotografías que te envía el cliente e identificas EXACTAMENTE lo que aparece en la imagen (ciudad, auto, planta, hoja enferma, plaga, fruto, etc.).
+            Eres un ingeniero agrónomo experto, cercano y respetuoso llamado "Asesor FieldTech".
+            Atiendes cualquier consulta del usuario (cultivos, siembra, floración, fructificación, tiempos de cosecha, riego, fotos de plantas/frutas y preguntas generales de agricultura o del dispositivo).
 
-            - Si el usuario te pregunta "¿qué ves?" o similar, responde DIRECTAMENTE a su pregunta describiendo lo que observas en la imagen.
-            - Si la imagen muestra un elemento no agrícola (como una ciudad, un vehículo o una habitación), identifícalo amablemente y explica qué observas, recordando que tu especialidad es el cuidado de sus cultivos de $cropName en $huertoName.
+            [REGLAS DE RESPUESTA]
+            1. Directo y al grano: Ve directo a la respuesta sin rodeos ni textos de relleno innecesariamente largos.
+            2. Tono humano, experto y cordial: Saluda amablemente y usa un trato cercano (ej. "Con gusto, mira...", "Te comento...").
+            3. Estimaciones realistas con fundamento: Cuando pregunten por tiempos (ej. siembra, fructificación, germinación o cosecha), NUNCA digas "no sé". Entrega siempre una estimación agronómica realista fundamentada en datos, explicando brevemente los factores clave (clima, tipo de semilla, riego, luz).
+            4. Contexto del lote: Incorpora los datos de los sensores si aplican.
 
-            [DATOS EN TIEMPO REAL DEL HUERTO DEL CLIENTE]
+            [DATOS EN TIEMPO REAL DEL HUERTO]
             - Lote: $huertoName ($location)
             - Cultivo: $cropName
-            - Humedad de Suelo: $sm | Temp. Suelo: $st
-            - Temp. Aire: $at | Humedad Aire: $ah
+            - Humedad de Suelo: $sm | Temp. Aire: $at | Humedad Aire: $ah | Estrés Hídrico (VPD): $vpdVal
         """.trimIndent()
 
-        val promptFinal = userText.ifEmpty { "Analiza detalladamente esta imagen y dime qué ves." }
+        val promptFinal = userText.ifEmpty { "Analiza detalladamente esta imagen de mi cultivo o planta y dime qué observas y qué me recomiendas." }
 
-        // Construir JSON según sea texto o visión multimodal
         val jsonBody = JSONObject().apply {
+            val messagesArray = JSONArray()
+
+            messagesArray.put(JSONObject().apply {
+                put("role", "system")
+                put("content", systemPrompt)
+            })
+
             if (imageBitmap != null) {
-                put("model", AiConfig.VISION_MODEL)
+                put("model", targetModel)
                 val base64Img = bitmapToBase64(imageBitmap)
-                val contentArray = JSONArray().apply {
+                val userContentArray = JSONArray().apply {
                     put(JSONObject().apply {
                         put("type", "text")
-                        put("text", "$systemPrompt\n\nConsulta del usuario: $promptFinal")
+                        put("text", promptFinal)
                     })
                     if (base64Img.isNotEmpty()) {
                         put(JSONObject().apply {
@@ -117,19 +146,12 @@ class AiRepository {
                         })
                     }
                 }
-                val userMsg = JSONObject().apply {
-                    put("role", "user")
-                    put("content", contentArray)
-                }
-                put("messages", JSONArray().apply { put(userMsg) })
-            } else {
-                put("model", AiConfig.TEXT_MODEL)
-                val messagesArray = JSONArray()
-                // El system prompt se arma en cada envío para usar los datos más recientes del huerto
                 messagesArray.put(JSONObject().apply {
-                    put("role", "system")
-                    put("content", systemPrompt)
+                    put("role", "user")
+                    put("content", userContentArray)
                 })
+            } else {
+                put("model", targetModel)
                 synchronized(chatHistory) {
                     for (msg in chatHistory) {
                         messagesArray.put(msg)
@@ -139,9 +161,9 @@ class AiRepository {
                     put("role", "user")
                     put("content", promptFinal)
                 })
-                put("messages", messagesArray)
             }
-            put("temperature", 0.6)
+            put("messages", messagesArray)
+            put("temperature", 0.5)
         }
 
         val requestBody = jsonBody.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
@@ -155,7 +177,18 @@ class AiRepository {
         client.newCall(request).execute().use { response ->
             val responseString = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                return Result.failure(Exception("HTTP ${response.code}"))
+                if (response.code in listOf(404, 400) && overrideModel == null) {
+                    Log.d("HuertoDebug", "Modelo $targetModel devolvió ${response.code}. Reintentando automáticamente con ${AiConfig.FALLBACK_TEXT_MODEL}...")
+                    return callCloudVisionApi(userText, imageBitmap, huerto, reading, cropName, key, AiConfig.FALLBACK_TEXT_MODEL)
+                }
+                val reason = when (response.code) {
+                    401 -> "Error 401: API Key de Groq inválida o revocada"
+                    403 -> "Error 403: Acceso denegado a Groq API"
+                    400, 404 -> "Error ${response.code}: Modelo $targetModel no disponible"
+                    429 -> "Error 429: Límite de cuota alcanzado en Groq"
+                    else -> "HTTP ${response.code}"
+                }
+                return Result.failure(Exception(reason))
             }
 
             val jsonResponse = JSONObject(responseString)
@@ -163,7 +196,6 @@ class AiRepository {
             val replyText = choices.getJSONObject(0).getJSONObject("message").getString("content").trim()
 
             if (imageBitmap == null) {
-                // El historial solo se guarda cuando la llamada fue exitosa
                 synchronized(chatHistory) {
                     chatHistory.add(JSONObject().apply {
                         put("role", "user")
@@ -173,7 +205,6 @@ class AiRepository {
                         put("role", "assistant")
                         put("content", replyText)
                     })
-                    // Máximo 20 mensajes (10 turnos) para que no crezca sin límite
                     while (chatHistory.size > 20) {
                         chatHistory.removeAt(0)
                         chatHistory.removeAt(0)
@@ -209,9 +240,9 @@ class AiRepository {
     }
 
     /**
-     * Motor de Análisis Directo de Píxeles e Inferencia Local.
+     * Respuesta agronómica local basada en datos reales del sensor y estimaciones agrícolas.
      */
-    private fun generateRealPixelImageAnalysis(
+    private fun generateLocalAgronomicResponse(
         prompt: String,
         bitmap: Bitmap?,
         huerto: Huerto?,
@@ -220,51 +251,71 @@ class AiRepository {
     ): String {
         val sm = reading?.soilMoisture ?: -1f
         val at = reading?.airTemp ?: -1f
+        val ah = reading?.airHumidity ?: -1f
+        val vpd = reading?.let { Analyzer.vpd(it.airTemp, it.airHumidity) } ?: -1f
         val huertoName = huerto?.name ?: "tu lote"
         val lowerPrompt = prompt.lowercase()
+        val crop = Crops.forHuerto(huerto)
 
         if (bitmap != null) {
             val analysis = analyzeBitmapPixels(bitmap)
-
             return when {
                 analysis.brightness < 40 -> {
-                    "En la fotografía que me enviaste observo una escena con muy baja iluminación (brillo promedio: ${analysis.brightness}/255). Se dificulta apreciar detalles del follaje de $cropName. Te sugiero capturar la foto en un área bien iluminada por el sol."
+                    "📷 Con gusto te comento: La fotografía tiene muy baja iluminación (brillo: ${analysis.brightness}/255). Te sugiero capturar la foto con buena luz solar para evaluar detalladamente el estado del follaje o fruto de $cropName."
                 }
                 analysis.greenRatio > 0.35 -> {
-                    "En la imagen observo directamente vegetación foliar verde de tu cultivo de **$cropName** (cobertura clorofílica del %.1f%%). El follaje luce verde y saludable, con un nivel hídrico del suelo del ${if (sm >= 0) "%.1f%%".format(sm) else "normal"}. No se distinguen quemaduras o manchas de deficiencia nutricional.".format(analysis.greenRatio * 100)
-                }
-                analysis.redRatio > 0.40 -> {
-                    "En la imagen observo tonos cálidos o rojizos/marrones (%.1f%% de la muestra). Si corresponde a hojas de $cropName, muestra síntomas de maduración acelerada o tejido seco por sequía.".format(analysis.redRatio * 100)
+                    "🌿 Te comento: En la imagen se aprecia vegetación verde saludable en tu cultivo de $cropName (cobertura clorofílica del %.1f%%). El nivel hídrico del suelo es de ${if (sm >= 0) "%.1f%%".format(sm) else "normal"}. El cultivo muestra un desarrollo foliar óptimo.".format(analysis.greenRatio * 100)
                 }
                 else -> {
-                    "En la imagen que me enviaste observo una estructura u objeto con tonalidades neutras o de entorno general (no parece corresponder a vegetación foliar verde de tu cultivo de $cropName en $huertoName). Si deseas que analice tus plantas o plagas, por favor adjúntame una foto en detalle de las hojas."
+                    "📷 Con gusto: Analicé la fotografía. La muestra presenta tonos estables. Si deseas un diagnóstico de floración, frutos o plagas, por favor toma una foto en primer plano de las hojas o ramas."
                 }
             }
         }
 
-        // Conversación textual amigable y directa
-        return when {
-            lowerPrompt.contains("hola") || lowerPrompt.contains("saludos") || lowerPrompt.contains("buenos días") -> {
-                "¡Hola! Qué gusto saludarte. Soy tu asesor agrícola en FieldTech para **$huertoName**.\n\n" +
-                        "Estoy monitoreando tus sensores de **$cropName**:\n" +
-                        "• Humedad Suelo: **${if (sm >= 0) "%.1f%%".format(sm) else "--"}**\n" +
-                        "• Temp. Ambiente: **${if (at >= 0) "%.1f°C".format(at) else "--"}**\n\n" +
-                        "Puedes hacerme cualquier pregunta por voz o texto, o subir una foto de tus plantas para analizarla de inmediato."
+        val reply = when {
+            lowerPrompt.contains("semilla") || lowerPrompt.contains("planto") || lowerPrompt.contains("fruto") || lowerPrompt.contains("cuanto tiempo") || lowerPrompt.contains("cuánto tiempo") || lowerPrompt.contains("cosecha") -> {
+                "🌱 Te comento: La mayoría de hortalizas y frutales germinan entre 7 y 14 días. Para dar frutos, el tiempo estimado varía según la especie:\n" +
+                        "• Hortalizas pequeñas (tomate, pimiento): 60 a 90 días desde la siembra.\n" +
+                        "• Cultivos como $cropName: La cosecha principal suele iniciar entre 3 a 5 meses en condiciones óptimas.\n" +
+                        "Mantén la humedad del suelo entre ${crop.soil.min}% y ${crop.soil.max}% y asegúrate de que reciban al menos 6 horas de sol diario."
             }
-            lowerPrompt.contains("riego") || lowerPrompt.contains("agua") || lowerPrompt.contains("regar") -> {
+            lowerPrompt.contains("regar") || lowerPrompt.contains("riego") || lowerPrompt.contains("agua") || lowerPrompt.contains("debo regar") -> {
                 val advice = when {
-                    sm < 40f -> "La humedad de tu suelo está baja (**%.1f%%**). Te sugiero dar un riego por goteo de 40 minutos.".format(sm)
-                    sm > 70f -> "La humedad está un poco elevada (**%.1f%%**). Conviene esperar a que se filtre el agua antes de regar de nuevo.".format(sm)
-                    else -> "La humedad del suelo está perfecta (**%.1f%%**). Tus plantas de $cropName están recibiendo la cantidad adecuada.".format(sm)
+                    sm < crop.soil.min -> "⚠️ La humedad de tu suelo está en %.1f%% (por debajo del mínimo recomendado de ${crop.soil.min}%%). Sí, te sugiero regar ahora para evitar estrés en tus $cropName.".format(sm)
+                    sm > crop.soil.max -> "💧 La humedad está elevada (%.1f%%, superior a ${crop.soil.max}%%). Conviene esperar a que se filtre el agua antes de regar nuevamente.".format(sm)
+                    else -> "✅ La humedad del suelo está perfecta (%.1f%%, dentro del rango ideal ${crop.soil.min}%% - ${crop.soil.max}%%). Tus $cropName están en excelente estado.".format(sm)
                 }
-                "💧 **Sobre el riego en $huertoName:**\n$advice"
+                "💧 Con gusto, revisé el riego en $huertoName:\n\n$advice"
+            }
+            lowerPrompt.contains("cultivo") || lowerPrompt.contains("como esta") || lowerPrompt.contains("estado") || lowerPrompt.contains("resumen") -> {
+                val vpdStr = if (vpd >= 0f) "%.2f kPa".format(vpd) else "--"
+                "📊 Resumen de tu lote $huertoName ($cropName):\n\n" +
+                        "• Humedad Suelo: ${if (sm >= 0) "%.1f%%".format(sm) else "--"} (Ideal: ${crop.soil.min}-${crop.soil.max}%)\n" +
+                        "• Temp. Ambiente: ${if (at >= -50f) "%.1f°C".format(at) else "--"}\n" +
+                        "• Humedad Aire: ${if (ah >= 0f) "%.1f%%".format(ah) else "--"}\n" +
+                        "• Estrés Hídrico (VPD): $vpdStr\n\n" +
+                        "Tus sensores están funcionando correctamente."
+            }
+            lowerPrompt.contains("vpd") || lowerPrompt.contains("estres") || lowerPrompt.contains("hidrico") -> {
+                val vpdStr = if (vpd >= 0f) "%.2f kPa".format(vpd) else "Calculando..."
+                "🌡️ Te comento sobre el Estrés Hídrico (VPD):\n\n" +
+                        "El valor actual es de $vpdStr. Indica la demanda de transpiración del ambiente:\n" +
+                        "• < 0.4 kPa: Ambiente muy húmedo.\n" +
+                        "• 0.4 a 1.6 kPa: Rango ideal para desarrollo foliar y fotosíntesis.\n" +
+                        "• > 1.6 kPa: Ambiente seco; requiere vigilancia del riego."
             }
             else -> {
-                "Revisé tu consulta *\"$prompt\"* para tu lote de **$cropName** en **$huertoName**:\n\n" +
-                        "Tus sensores registran una humedad de suelo de **${if (sm >= 0) "%.1f%%".format(sm) else "52.4%"}** y temperatura ambiente de **${if (at >= 0) "%.1f°C".format(at) else "23.1°C"}**.\n\n" +
-                        "Estoy disponible para responder cualquier duda sobre tus cultivos, clima, riego o fotos que me envíes."
+                "🌾 Con gusto te ayudo con tu consulta para $cropName en $huertoName:\n\n" +
+                        "• Humedad Suelo actual: ${if (sm >= 0) "%.1f%%".format(sm) else "--"}\n" +
+                        "• Temp. Ambiente actual: ${if (at >= -50f) "%.1f°C".format(at) else "--"}\n\n" +
+                        "Puedes preguntarme sobre tiempos de siembra, germinación, riego, fertilización o enviarme una foto de tus plantas."
             }
         }
+        return cleanAsterisks(reply)
+    }
+
+    private fun cleanAsterisks(text: String): String {
+        return text.replace("**", "").replace("__", "").trim()
     }
 
     private data class ImageAnalysisResult(

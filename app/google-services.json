@@ -1,0 +1,30 @@
+{
+  "project_info": {
+    "project_number": "634048805539",
+    "firebase_url": "https://huerto-inteligente-cc5bd-default-rtdb.firebaseio.com",
+    "project_id": "huerto-inteligente-cc5bd",
+    "storage_bucket": "huerto-inteligente-cc5bd.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:634048805539:android:010b73e4f5da2c05921d16",
+        "android_client_info": {
+          "package_name": "com.huertointeligente.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCSLKTDsNta8SZinso1aomogT58FQNQypA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

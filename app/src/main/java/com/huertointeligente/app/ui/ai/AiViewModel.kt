@@ -29,6 +29,16 @@ class AiViewModel(application: Application) : AndroidViewModel(application) {
     private val _loading = MutableStateFlow(false)
     val loading: StateFlow<Boolean> = _loading.asStateFlow()
 
+    fun clearChat() {
+        repository.clearChat()
+        _messages.value = listOf(
+            AiMessage(
+                sender = AiMessage.Sender.AI,
+                text = "🤖 ¡Hola! Soy el Chatbot Agrícola de FieldTech 🌾. Estoy conectado en tiempo real a los sensores de tu huerto para ayudarte con el riego, clima, control de plagas y recomendaciones de cultivo. ¿En qué te puedo ayudar hoy?"
+            )
+        )
+    }
+
     fun sendMessage(
         prompt: String,
         imageBitmap: Bitmap? = null,

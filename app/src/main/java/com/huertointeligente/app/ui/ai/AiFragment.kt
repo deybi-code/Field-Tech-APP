@@ -3,11 +3,11 @@ package com.huertointeligente.app.ui.ai
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.MediaStore
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import android.view.LayoutInflater
@@ -34,7 +34,9 @@ import com.huertointeligente.app.databinding.ItemAiMessageBinding
 import com.huertointeligente.app.domain.Crops
 import com.huertointeligente.app.ui.MainViewModel
 import com.huertointeligente.app.util.relativeTime
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 class AiFragment : Fragment() {
@@ -53,13 +55,15 @@ class AiFragment : Fragment() {
     private val pickMediaLauncher =
         registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
             if (uri != null) {
-                try {
-                    val bitmap = loadBitmapFromUri(uri)
-                    attachedBitmap = bitmap
-                    b.ivImagePreview.setImageBitmap(bitmap)
-                    b.layoutImagePreview.visibility = View.VISIBLE
-                } catch (_: Exception) {
-                    Toast.makeText(context ?: return@registerForActivityResult, "No se pudo cargar la imagen", Toast.LENGTH_SHORT).show()
+                lifecycleScope.launch {
+                    try {
+                        val bitmap = loadBitmapFromUri(uri)
+                        attachedBitmap = bitmap
+                        b.ivImagePreview.setImageBitmap(bitmap)
+                        b.layoutImagePreview.visibility = View.VISIBLE
+                    } catch (_: Throwable) {
+                        Toast.makeText(context ?: return@launch, "No se pudo cargar la imagen", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         }
@@ -132,6 +136,7 @@ class AiFragment : Fragment() {
             attachedBitmap = null
             b.layoutImagePreview.visibility = View.GONE
             b.etAiInput.setText("")
+            aiVm.clearChat()
             Toast.makeText(context, "Chat reiniciado", Toast.LENGTH_SHORT).show()
         }
 
@@ -200,21 +205,49 @@ class AiFragment : Fragment() {
         }
     }
 
-    private fun loadBitmapFromUri(uri: Uri): Bitmap {
+    private suspend fun loadBitmapFromUri(uri: Uri): Bitmap = withContext(Dispatchers.IO) {
         val ctx = context ?: throw IllegalStateException("Detached")
         val cr = ctx.contentResolver
-        val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            ImageDecoder.decodeBitmap(ImageDecoder.createSource(cr, uri)) { decoder, _, _ ->
+        val maxDimension = 1024
+        val rawBitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val source = ImageDecoder.createSource(cr, uri)
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val width = info.size.width
+                val height = info.size.height
+                if (width > maxDimension || height > maxDimension) {
+                    val sampleSize = maxOf(width / maxDimension, height / maxDimension)
+                    if (sampleSize > 1) {
+                        decoder.setTargetSampleSize(sampleSize)
+                    }
+                }
             }
         } else {
-            @Suppress("DEPRECATION")
-            MediaStore.Images.Media.getBitmap(cr, uri)
-        }
-        return if (bitmap.config == Bitmap.Config.HARDWARE) {
-            bitmap.copy(Bitmap.Config.ARGB_8888, false)
-        } else {
+            val options = BitmapFactory.Options().apply {
+                inJustDecodeBounds = true
+            }
+            cr.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, options)
+            }
+            val width = options.outWidth
+            val height = options.outHeight
+            var sampleSize = 1
+            if (width > maxDimension || height > maxDimension) {
+                sampleSize = maxOf(width / maxDimension, height / maxDimension)
+            }
+            val decodeOptions = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val bitmap = cr.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, decodeOptions)
+            } ?: throw IllegalArgumentException("Bitmap decoding failed")
             bitmap
+        }
+        if (rawBitmap.config == Bitmap.Config.HARDWARE) {
+            rawBitmap.copy(Bitmap.Config.ARGB_8888, false) ?: rawBitmap
+        } else {
+            rawBitmap
         }
     }
 
@@ -225,7 +258,11 @@ class AiFragment : Fragment() {
         val sm = reading?.soilMoisture?.let { "%.0f%%".format(it) } ?: "--"
         val at = reading?.airTemp?.let { "%.1f°C".format(it) } ?: "--"
 
-        _binding?.tvSensorContext?.text = "🌾 $hName · $cropName | Suelo: $sm | Aire: $at"
+        val key = AiConfig.GROQ_API_KEY.trim()
+        val hasRealKey = key.isNotEmpty() && !key.contains("PON_TU_API_KEY_AQUI") && !key.contains("PEGA_TU_CLAVE")
+        val aiModeStr = if (hasRealKey) "En línea" else "Modo local"
+
+        _binding?.tvSensorContext?.text = "🌾 $hName · $cropName | Suelo: $sm | Aire: $at [$aiModeStr]"
     }
 
     private fun sendPrompt(text: String) {
@@ -275,7 +312,8 @@ class AiFragment : Fragment() {
 
         class Vh(private val b: ItemAiMessageBinding) : RecyclerView.ViewHolder(b.root) {
             fun bind(msg: AiMessage, onItemClick: (AiMessage) -> Unit) {
-                b.tvMessageText.text = msg.text
+                val cleanText = msg.text.replace("**", "").replace("__", "").trim()
+                b.tvMessageText.text = cleanText
                 b.tvMessageTime.text = relativeTime(msg.timestamp)
 
                 val ctx = b.root.context

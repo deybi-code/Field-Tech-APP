@@ -10,7 +10,7 @@ class Prefs(context: Context) {
 
     var mode: DataSourceMode
         get() = runCatching { DataSourceMode.valueOf(sp.getString(K_MODE, "") ?: "") }
-            .getOrDefault(DataSourceMode.HTTP)
+            .getOrDefault(DataSourceMode.SIMULATED)
         set(value) = sp.edit().putString(K_MODE, value.name).apply()
 
     var pollSeconds: Int

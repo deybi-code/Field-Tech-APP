@@ -1,8 +1,10 @@
 package com.huertointeligente.app.ui.ai
 
-object AiConfig {
+import com.huertointeligente.app.BuildConfig
 
-    const val GROQ_API_KEY = "CLAVE_AQUI"
-    const val TEXT_MODEL = "gemma2-9b-it"
-    const val VISION_MODEL = "llama-3.2-11b-vision-preview"
+object AiConfig {
+    val GROQ_API_KEY: String get() = BuildConfig.GROQ_API_KEY
+    const val TEXT_MODEL = "openai/gpt-oss-120b"
+    const val FALLBACK_TEXT_MODEL = "openai/gpt-oss-20b"
+    const val VISION_MODEL = "openai/gpt-oss-120b"
 }

@@ -1,7 +1,9 @@
 package com.huertointeligente.app.data.remote
 
+import android.util.Log
 import com.huertointeligente.app.data.model.Huerto
 import com.huertointeligente.app.data.model.SensorReading
+import com.huertointeligente.app.util.DeviceUrlHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -20,28 +22,38 @@ interface SensorDataSource {
 }
 
 /**
- * Lee el JSON del dispositivo (ESP32 por WiFi, o Firebase Realtime Database vía REST).
+ * Lee el JSON del dispositivo (ESP32-S por Firebase Realtime Database o HTTP).
  *
- * Formato esperado (ver README):
- * {"soil_moisture":54.2,"soil_temp":22.1,"air_temp":24.3,"air_humidity":61.0,
- *  "battery":87,"rssi":-62,"timestamp":1758400000}
+ * Formato ESP32 Firebase:
+ * {"adc":2745,"air_humidity":87,"air_temp":26.7,"battery_percent":95,"battery_voltage":4.15,"battery_real":true,
+ *  "estado":"Optimo","accion_riego":"NO REGAR (OK)","evaporacion":"MED","clima_estado":"CLIMA SANO","rssi":-54,"soil_moisture":55,"timestamp":1795585290867}
  */
 class HttpDataSource : SensorDataSource {
 
     override suspend fun read(huerto: Huerto): SensorReading = fetch(huerto.deviceUrl, huerto.id)
 
     suspend fun fetch(url: String, huertoId: Long): SensorReading = withContext(Dispatchers.IO) {
-        val target = url.trim()
-        require(target.isNotEmpty()) { "El huerto no tiene URL de dispositivo" }
-        val conn = URL(target).openConnection() as HttpURLConnection
+        val targetUrl = if (!url.startsWith("http")) {
+            val deviceId = DeviceUrlHelper.extractDeviceId(url) ?: url
+            DeviceUrlHelper.buildActualUrl(deviceId)
+        } else {
+            url.trim()
+        }
+
+        Log.d("HuertoDebug", "HttpDataSource: URL consultada -> $targetUrl")
+        require(targetUrl.isNotEmpty()) { "El huerto no tiene URL de dispositivo ni ID vinculado" }
+
+        val conn = URL(targetUrl).openConnection() as HttpURLConnection
         try {
             conn.connectTimeout = 5000
-            conn.readTimeout = 6000
+            conn.readTimeout = 5000
             conn.requestMethod = "GET"
             conn.setRequestProperty("Accept", "application/json")
             val code = conn.responseCode
+            Log.d("HuertoDebug", "HttpDataSource: Código HTTP recibido -> $code")
             if (code !in 200..299) error("HTTP $code")
             val body = conn.inputStream.bufferedReader().use { it.readText() }
+            Log.d("HuertoDebug", "HttpDataSource: JSON recibido -> $body")
             parse(body, huertoId)
         } finally {
             conn.disconnect()
@@ -53,33 +65,61 @@ class HttpDataSource : SensorDataSource {
         if (text.isEmpty() || text == "null") error("El dispositivo no devolvió datos")
         val j = JSONObject(text)
 
-        fun need(key: String): Float {
-            if (!j.has(key) || j.isNull(key)) error("Falta el campo \"$key\" en la respuesta")
-            return j.getDouble(key).toFloat()
-        }
-
         val now = System.currentTimeMillis()
         var ts = j.optLong("timestamp", 0L)
-        if (ts in 1 until 100_000_000_000L) ts *= 1000L          // segundos -> milisegundos
-        if (ts < 1_500_000_000_000L) ts = now                    // sin hora válida (ej. sin NTP)
+        if (ts in 1 until 100_000_000_000L) {
+            ts *= 1000L          // segundos -> milisegundos
+        }
+        // Conservar el timestamp real enviado por Firebase / ESP32 para calcular la frescura del dato
+        if (ts <= 0L) {
+            ts = now
+        }
+
+        val soilMoisture = j.optDouble("soil_moisture", -1.0).toFloat().takeIf { it >= 0f } ?: 0f
+        val airTemp = if (j.has("air_temp") && !j.isNull("air_temp")) j.getDouble("air_temp").toFloat() else Float.NaN
+        val airHumidity = if (j.has("air_humidity") && !j.isNull("air_humidity")) j.getDouble("air_humidity").toFloat().coerceIn(0f, 100f) else Float.NaN
+        
+        val batteryPercent = if (j.has("battery_percent") && !j.isNull("battery_percent")) j.getInt("battery_percent")
+            else if (j.has("battery") && !j.isNull("battery")) j.getInt("battery") else -1
+            
+        val batteryVoltage = if (j.has("battery_voltage") && !j.isNull("battery_voltage")) j.getDouble("battery_voltage").toFloat() else Float.NaN
+        val batteryReal = if (j.has("battery_real")) j.getBoolean("battery_real") else null
+
+        val estado = j.optString("estado", "").ifEmpty { null }
+        val accionRiego = j.optString("accion_riego", "").ifEmpty { null }
+        val evaporacion = j.optString("evaporacion", "").ifEmpty { null }
+        val climaEstado = j.optString("clima_estado", "").ifEmpty { null }
+        val adc = j.optInt("adc", -1)
+        val rssi = j.optInt("rssi", 0)
+
+        val soilTemp = Float.NaN
+
+        Log.d("HuertoDebug", "HttpDataSource Mapped -> soilMoisture=$soilMoisture, airTemp=$airTemp, airHumidity=$airHumidity, bat=$batteryPercent, batV=$batteryVoltage, real=$batteryReal, accion=$accionRiego, clima=$climaEstado, ts=$ts")
 
         return SensorReading(
             huertoId = huertoId,
             timestamp = ts,
-            soilMoisture = need("soil_moisture").coerceIn(0f, 100f),
-            soilTemp = need("soil_temp"),
-            airTemp = need("air_temp"),
-            airHumidity = need("air_humidity").coerceIn(0f, 100f),
-            battery = j.optInt("battery", -1),
-            rssi = j.optInt("rssi", 0)
+            soilMoisture = soilMoisture,
+            soilTemp = soilTemp,
+            airTemp = airTemp,
+            airHumidity = airHumidity,
+            battery = batteryPercent,
+            batteryVoltage = batteryVoltage,
+            batteryReal = batteryReal,
+            estado = estado,
+            accionRiego = accionRiego,
+            evaporacion = evaporacion,
+            climaEstado = climaEstado,
+            adc = adc,
+            rssi = rssi,
+            simulated = false
         )
     }
 }
 
 /**
  * Genera datos realistas para el modo demostración. Es determinista:
- * el mismo (huerto, instante) produce siempre la misma lectura, así el historial
- * y las lecturas en vivo son coherentes entre sí.
+ * el mismo (huerto, instante) produce siempre la misma lectura.
  */
 object SimulatedDataSource : SensorDataSource {
 
@@ -97,26 +137,21 @@ object SimulatedDataSource : SensorDataSource {
         val msOfDay = ((t + tzOffset) % DAY + DAY) % DAY
         val localHour = msOfDay / HOUR.toDouble()
 
-        // Temperatura del aire: mínimo ~06:00, máximo ~15:00
         val airTemp = 20.0 + variant * 0.9 +
             4.5 * sin(2 * PI * (localHour - 9.0) / 24.0) +
             noise(t / 300_000L + id) * 0.4
 
-        // Humedad del aire: inversa a la temperatura
         val airHum = (86.0 - (airTemp - 16.0) * 2.6 + noise(t / 420_000L + id * 17) * 2.0)
             .coerceIn(35.0, 98.0)
 
-        // Temperatura del suelo: más suave y con retraso respecto al aire
         val soilTemp = 21.0 + variant * 0.5 +
             3.2 * sin(2 * PI * (localHour - 12.0) / 24.0) +
             noise(t / 900_000L + id * 5) * 0.1
 
-        // Humedad del suelo: se seca de forma gradual y "sube" al regar (diente de sierra)
         val period = (30 + variant * 6) * HOUR
         val phase = ((t + id * 7 * HOUR) % period).toDouble() / period.toDouble()
         val soil = 80.0 - 44.0 * phase.pow(0.85) + noise(t / 600_000L + id * 31) * 0.8
 
-        // Batería: se descarga durante 6 días y luego se "recarga"
         val batteryPeriod = 6 * DAY
         val batPhase = ((t + id * 3 * HOUR) % batteryPeriod).toDouble() / batteryPeriod.toDouble()
         val battery = (100.0 - 85.0 * batPhase).roundToInt()
@@ -131,12 +166,17 @@ object SimulatedDataSource : SensorDataSource {
             airTemp = airTemp.toFloat(),
             airHumidity = airHum.toFloat(),
             battery = battery,
+            batteryVoltage = 4.12f,
+            batteryReal = true,
+            estado = if (soil < 40) "Seco" else "Optimo",
+            accionRiego = if (soil < 40) "REGAR PRONTO" else "NO REGAR (OK)",
+            evaporacion = "MED",
+            climaEstado = "CLIMA SANO",
             rssi = rssi,
             simulated = true
         )
     }
 
-    /** Ruido pseudoaleatorio determinista en el rango [-1, 1]. */
     private fun noise(seed: Long): Double {
         val x = sin(seed * 12.9898) * 43758.5453
         return (x - floor(x)) * 2.0 - 1.0

@@ -1,10 +1,12 @@
 package com.huertointeligente.app.ui
 
 import android.app.Application
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.huertointeligente.app.App
 import com.huertointeligente.app.data.model.AlertItem
+import com.huertointeligente.app.data.model.DataSourceMode
 import com.huertointeligente.app.data.model.Huerto
 import com.huertointeligente.app.data.model.IrrigationLog
 import com.huertointeligente.app.data.model.SensorReading
@@ -65,6 +67,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _lotPromptEvent = MutableSharedFlow<Huerto>(extraBufferCapacity = 1)
     val lotPromptEvent: SharedFlow<Huerto> = _lotPromptEvent.asSharedFlow()
 
+    private val _dataSourceMode = MutableStateFlow(prefs.mode)
+    val dataSourceMode: StateFlow<DataSourceMode> = _dataSourceMode.asStateFlow()
+
     private var lastAutoSwitchedId: Long = -1L
     private var lastPromptedHuertoId: Long = -1L
 
@@ -73,11 +78,63 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var inForeground = false
 
     init {
+        Log.d("HuertoStartup", "MainViewModel init start")
         viewModelScope.launch {
-            repo.pruneOld()
-            repo.ensureDemoData()
-            reloadHuertos()
-            reloadAlerts()
+            try {
+                repo.pruneOld()
+                repo.ensureDemoData()
+                reloadHuertos()
+                reloadAlerts()
+            } catch (e: Exception) {
+                Log.e("HuertoStartup", "Error initializing MainViewModel repository data", e)
+            }
+        }
+    }
+
+    fun setDataSourceMode(mode: DataSourceMode) {
+        prefs.mode = mode
+        _dataSourceMode.value = mode
+        Log.d("HuertoDebug", "MainViewModel: setDataSourceMode -> $mode")
+        viewModelScope.launch {
+            repo.onModeChanged()
+            refresh()
+        }
+    }
+
+    fun linkDevice(input: String, onResult: (Boolean, String) -> Unit) {
+        viewModelScope.launch {
+            val res = repo.validateAndLinkDevice(input)
+            res.onSuccess { deviceId ->
+                val current = _selected.value
+                if (current != null) {
+                    val updated = current.copy(deviceUrl = deviceId)
+                    repo.saveHuerto(updated)
+                    applySelection(updated)
+                } else {
+                    val list = _huertos.value
+                    if (list.isNotEmpty()) {
+                        val updated = list[0].copy(deviceUrl = deviceId)
+                        repo.saveHuerto(updated)
+                        applySelection(updated)
+                    }
+                }
+                setDataSourceMode(DataSourceMode.HTTP)
+                onResult(true, "Dispositivo vinculado: $deviceId")
+            }.onFailure { err ->
+                onResult(false, err.message ?: "Dispositivo no encontrado. Revisa el QR")
+            }
+        }
+    }
+
+    fun unlinkDevice() {
+        viewModelScope.launch {
+            val current = _selected.value
+            if (current != null) {
+                val updated = current.copy(deviceUrl = "")
+                repo.saveHuerto(updated)
+                applySelection(updated)
+                Log.d("HuertoDebug", "MainViewModel: Dispositivo desvinculado")
+            }
         }
     }
 

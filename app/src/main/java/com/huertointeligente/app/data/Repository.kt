@@ -1,6 +1,7 @@
 package com.huertointeligente.app.data
 
 import android.content.Context
+import android.util.Log
 import com.huertointeligente.app.data.local.AppDatabase
 import com.huertointeligente.app.data.local.Prefs
 import com.huertointeligente.app.data.model.AlertItem
@@ -14,9 +15,12 @@ import com.huertointeligente.app.data.remote.SimulatedDataSource
 import com.huertointeligente.app.domain.AlertEngine
 import com.huertointeligente.app.domain.Crops
 import com.huertointeligente.app.notifications.Notifier
+import com.huertointeligente.app.util.DeviceUrlHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URL
 
 /**
  * Punto único de acceso a los datos: decide la fuente (simulada o dispositivo real),
@@ -28,9 +32,6 @@ class Repository(
     private val prefs: Prefs
 ) {
     private val httpSource = HttpDataSource()
-
-    private fun source(): SensorDataSource =
-        if (prefs.mode == DataSourceMode.SIMULATED) SimulatedDataSource else httpSource
 
     private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { block() }
 
@@ -60,12 +61,61 @@ class Repository(
     }
 
     /**
-     * Lee el sensor, guarda la lectura (como máximo una cada 5 min) y evalúa alertas.
-     * Devuelve la lectura o el error de conexión.
+     * Valida y vincula un dispositivo QR o ID consultando directamente a Firebase Realtime Database.
+     */
+    suspend fun validateAndLinkDevice(input: String): Result<String> = withContext(Dispatchers.IO) {
+        val deviceId = DeviceUrlHelper.extractDeviceId(input)
+            ?: return@withContext Result.failure(Exception("Dispositivo no encontrado. Revisa el QR"))
+
+        val actualUrl = DeviceUrlHelper.buildActualUrl(deviceId)
+        Log.d("HuertoDebug", "validateAndLinkDevice: probando URL -> $actualUrl")
+        try {
+            val conn = URL(actualUrl).openConnection() as HttpURLConnection
+            conn.connectTimeout = 5000
+            conn.readTimeout = 5000
+            conn.requestMethod = "GET"
+            val code = conn.responseCode
+            val body = conn.inputStream.bufferedReader().use { it.readText().trim() }
+            conn.disconnect()
+
+            Log.d("HuertoDebug", "validateAndLinkDevice response: code=$code, body=$body")
+            if (code in 200..299 && body.isNotEmpty() && body != "null") {
+                Result.success(deviceId)
+            } else {
+                Result.failure(Exception("Dispositivo no encontrado. Revisa el QR"))
+            }
+        } catch (e: Exception) {
+            Log.d("HuertoDebug", "validateAndLinkDevice error: ${e.message}")
+            Result.failure(Exception("Dispositivo no encontrado. Revisa el QR"))
+        }
+    }
+
+    /**
+     * Lee el sensor según el modo activo.
+     * MODO SIMULADO: usa exclusivamente SimulatedDataSource.
+     * MODO HTTP (Dispositivo real): usa exclusivamente HttpDataSource sin respaldo simulado.
      */
     suspend fun refresh(h: Huerto): Result<SensorReading> = withContext(Dispatchers.IO) {
+        Log.d("HuertoDebug", "Repository.refresh: modo=${prefs.mode}, huertoId=${h.id}, deviceUrl=${h.deviceUrl}")
+
+        if (prefs.mode == DataSourceMode.SIMULATED) {
+            val r = SimulatedDataSource.read(h)
+            val last = db.latestReading(h.id)
+            if (last == null || r.timestamp - last.timestamp >= STORE_INTERVAL_MS) {
+                db.insertReading(r)
+            }
+            evaluate(h, r)
+            return@withContext Result.success(r)
+        }
+
+        // Modo Dispositivo Real (HTTP)
+        if (h.deviceUrl.isBlank()) {
+            Log.d("HuertoDebug", "Repository.refresh: No hay dispositivo vinculado en modo real")
+            return@withContext Result.failure(Exception("Sin dispositivo. Escanea el QR para vincular"))
+        }
+
         try {
-            val r = source().read(h)
+            val r = httpSource.read(h)
             val last = db.latestReading(h.id)
             if (last == null || r.timestamp - last.timestamp >= STORE_INTERVAL_MS) {
                 db.insertReading(r)
@@ -75,8 +125,14 @@ class Repository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            Log.d("HuertoDebug", "Repository.refresh error red real: ${e.message}")
             registerFailure(h)
-            Result.failure(e)
+            val last = db.latestReading(h.id)
+            if (last != null) {
+                Result.success(last) // Retorna último dato real guardado (se marcará como antiguo / desconectado si > 2 min)
+            } else {
+                Result.failure(Exception("Sin conexión"))
+            }
         }
     }
 
@@ -218,7 +274,7 @@ class Repository(
         const val STORE_INTERVAL_MS = 5 * 60 * 1000L
         const val ALERT_COOLDOWN_MS = 3 * 60 * 60 * 1000L
         const val OFFLINE_COOLDOWN_MS = 6 * 60 * 60 * 1000L
-        const val OFFLINE_AFTER_MS = 15 * 60 * 1000L
+        const val OFFLINE_AFTER_MS = 2 * 60 * 1000L // 2 minutos requerido para desconectado
         const val RETENTION_MS = 30L * 24 * 60 * 60 * 1000L
     }
 }

@@ -17,11 +17,18 @@ data class SensorReading(
     val huertoId: Long,
     val timestamp: Long,
     val soilMoisture: Float,
-    val soilTemp: Float,
-    val airTemp: Float,
-    val airHumidity: Float,
-    /** Porcentaje 0..100, o -1 si el dispositivo no lo reporta. */
+    val soilTemp: Float = Float.NaN,
+    val airTemp: Float = Float.NaN,
+    val airHumidity: Float = Float.NaN,
+    /** Porcentaje 0..100, o -1 si no se reporta. */
     val battery: Int = -1,
+    val batteryVoltage: Float = Float.NaN,
+    val batteryReal: Boolean? = null,
+    val estado: String? = null,
+    val accionRiego: String? = null,
+    val evaporacion: String? = null,
+    val climaEstado: String? = null,
+    val adc: Int = -1,
     /** Intensidad de señal WiFi en dBm, o 0 si no se reporta. */
     val rssi: Int = 0,
     val simulated: Boolean = false

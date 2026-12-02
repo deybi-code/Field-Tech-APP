@@ -1,9 +1,13 @@
 package com.huertointeligente.app
 
 import android.Manifest
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
+import android.view.View
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
@@ -14,6 +18,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavController
+import androidx.navigation.NavOptions
 import androidx.navigation.fragment.NavHostFragment
 import androidx.navigation.ui.AppBarConfiguration
 import androidx.navigation.ui.setupWithNavController
@@ -37,9 +42,12 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var fusedLocationClient: FusedLocationProviderClient
     private var locationCallback: LocationCallback? = null
+    private var aiAnimator: ObjectAnimator? = null
 
     private val notificationPermission =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* sin acción */ }
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+            askLocationPermission()
+        }
 
     private val locationPermission =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { permissions ->
@@ -59,9 +67,12 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
+        Log.d("HuertoStartup", "MainActivity.onCreate - installSplashScreen completed")
         super.onCreate(savedInstanceState)
+        Log.d("HuertoStartup", "MainActivity.onCreate - super.onCreate completed")
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        Log.d("HuertoStartup", "MainActivity.onCreate - setContentView completed")
 
         val navHost = supportFragmentManager.findFragmentById(R.id.nav_host) as NavHostFragment
         navController = navHost.navController
@@ -89,8 +100,21 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Navegación inferior
+        // Navegación inferior robusta (Solución Tarea 1 para evitar que al salir de Asistente IA falle Inicio/Historial)
         binding.bottomNav.setupWithNavController(navController)
+        binding.bottomNav.setOnItemSelectedListener { item ->
+            val navOptions = NavOptions.Builder()
+                .setPopUpTo(R.id.homeFragment, false)
+                .setLaunchSingleTop(true)
+                .setRestoreState(true)
+                .build()
+            try {
+                navController.navigate(item.itemId, null, navOptions)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
 
         // Botón Central Sobresaliente de IA con Animación
         binding.fabAi.setOnClickListener {
@@ -98,12 +122,12 @@ class MainActivity : AppCompatActivity() {
                 navController.navigate(R.id.aiFragment)
             }
         }
-        startAiButtonAnimation()
+        setupAiButtonAnimation()
 
         // Mostrar/ocultar barras según el destino
         navController.addOnDestinationChangedListener { _, destination, _ ->
             val isTop = destination.id in topLevelDestinations
-            binding.bottomNav.visibility = android.view.View.VISIBLE
+            binding.bottomNav.visibility = View.VISIBLE
             binding.toolbar.menu.findItem(R.id.action_switch_huerto)?.isVisible = isTop
             binding.toolbar.menu.findItem(R.id.action_settings)?.isVisible = isTop
             binding.fabAi.isSelected = (destination.id == R.id.aiFragment)
@@ -111,10 +135,27 @@ class MainActivity : AppCompatActivity() {
 
         observeState()
         observeAutoSwitchEvents()
-        askNotificationPermission()
-        
-        fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
-        askLocationPermission()
+        Log.d("HuertoStartup", "MainActivity.onCreate - setup listeners completed")
+
+        fusedLocationClient = LocationServices.getFusedLocationProviderClient(applicationContext)
+
+        // Solicitar permisos secuencialmente después del primer frame de la UI
+        binding.root.post {
+            Log.d("HuertoStartup", "MainActivity.onCreate - post first frame permission check")
+            askNotificationPermissionThenLocation()
+        }
+    }
+
+    private fun askNotificationPermissionThenLocation() {
+        if ((Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) &&
+            vm.prefs.notificationsEnabled &&
+            (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED)
+        ) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            askLocationPermission()
+        }
     }
 
     private fun askLocationPermission() {
@@ -133,30 +174,41 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startLocationUpdates() {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED
-        ) {
-            return
-        }
-
-        fusedLocationClient.lastLocation.addOnSuccessListener { location ->
-            location?.let {
-                vm.onLocationUpdated(it.latitude, it.longitude)
+        try {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED
+            ) {
+                return
             }
-        }
 
-        val request = LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 10_000L)
-            .setMinUpdateIntervalMillis(5_000L)
-            .build()
+            fusedLocationClient.lastLocation
+                .addOnSuccessListener { location ->
+                    location?.let {
+                        vm.onLocationUpdated(it.latitude, it.longitude)
+                    }
+                }
+                .addOnFailureListener { e ->
+                    Log.e("HuertoStartup", "Error getting last location", e)
+                }
 
-        locationCallback = object : LocationCallback() {
-            override fun onLocationResult(result: LocationResult) {
-                for (loc in result.locations) {
-                    vm.onLocationUpdated(loc.latitude, loc.longitude)
+            val request = LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 10_000L)
+                .setMinUpdateIntervalMillis(5_000L)
+                .build()
+
+            locationCallback = object : LocationCallback() {
+                override fun onLocationResult(result: LocationResult) {
+                    for (loc in result.locations) {
+                        vm.onLocationUpdated(loc.latitude, loc.longitude)
+                    }
                 }
             }
+            fusedLocationClient.requestLocationUpdates(request, locationCallback!!, mainLooper)
+                .addOnFailureListener { e ->
+                    Log.e("HuertoStartup", "Error requesting location updates", e)
+                }
+        } catch (e: Exception) {
+            Log.e("HuertoStartup", "Error in startLocationUpdates", e)
         }
-        fusedLocationClient.requestLocationUpdates(request, locationCallback!!, mainLooper)
     }
 
     private fun observeAutoSwitchEvents() {
@@ -247,45 +299,32 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun startAiButtonAnimation() {
+    private fun setupAiButtonAnimation() {
         val fab = binding.fabAi
-        val scaleX = android.animation.ObjectAnimator.ofFloat(fab, "scaleX", 1f, 1.12f, 1f).apply {
+        val scaleX = PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.12f, 1f)
+        val scaleY = PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.12f, 1f)
+        aiAnimator = ObjectAnimator.ofPropertyValuesHolder(fab, scaleX, scaleY).apply {
             duration = 1400
-            repeatCount = android.animation.ObjectAnimator.INFINITE
-            repeatMode = android.animation.ObjectAnimator.RESTART
-        }
-        val scaleY = android.animation.ObjectAnimator.ofFloat(fab, "scaleY", 1f, 1.12f, 1f).apply {
-            duration = 1400
-            repeatCount = android.animation.ObjectAnimator.INFINITE
-            repeatMode = android.animation.ObjectAnimator.RESTART
-        }
-        android.animation.AnimatorSet().apply {
-            playTogether(scaleX, scaleY)
-            start()
-        }
-    }
-
-    private fun askNotificationPermission() {
-        if ((Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) &&
-            vm.prefs.notificationsEnabled &&
-            (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-            != PackageManager.PERMISSION_GRANTED)
-        ) {
-            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            repeatCount = ObjectAnimator.INFINITE
+            repeatMode = ObjectAnimator.RESTART
         }
     }
 
     override fun onStart() {
         super.onStart()
         vm.setForeground(value = true)
+        aiAnimator?.start()
     }
 
     override fun onStop() {
+        aiAnimator?.cancel()
         vm.setForeground(value = false)
         super.onStop()
     }
 
     override fun onDestroy() {
+        aiAnimator?.cancel()
+        aiAnimator = null
         locationCallback?.let { fusedLocationClient.removeLocationUpdates(it) }
         super.onDestroy()
     }

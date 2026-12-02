@@ -11,7 +11,7 @@ import android.view.View
 import androidx.core.graphics.ColorUtils
 import com.huertointeligente.app.util.themeColor
 
-/** Barra horizontal 0–100 que muestra el rango ideal y un marcador con el valor actual. */
+/** Barra horizontal que muestra el rango ideal y un marcador clamped con el valor actual. */
 class RangeBarView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
@@ -21,6 +21,8 @@ class RangeBarView @JvmOverloads constructor(
     private var value = -1f
     private var idealMin = 0f
     private var idealMax = 0f
+    private var minScale = 0f
+    private var maxScale = 100f
 
     var markerColor: Int = Color.parseColor("#2E7D32")
         set(v) {
@@ -47,10 +49,12 @@ class RangeBarView @JvmOverloads constructor(
         color = context.themeColor(com.google.android.material.R.attr.colorSurface, Color.WHITE)
     }
 
-    fun set(value: Float, idealMin: Float, idealMax: Float) {
-        this.value = value.coerceIn(0f, 100f)
-        this.idealMin = idealMin.coerceIn(0f, 100f)
-        this.idealMax = idealMax.coerceIn(0f, 100f)
+    fun set(value: Float, idealMin: Float, idealMax: Float, minScale: Float = 0f, maxScale: Float = 100f) {
+        this.value = value.coerceIn(minScale, maxScale)
+        this.idealMin = idealMin.coerceIn(minScale, maxScale)
+        this.idealMax = idealMax.coerceIn(minScale, maxScale)
+        this.minScale = minScale
+        this.maxScale = maxScale
         invalidate()
     }
 
@@ -69,18 +73,26 @@ class RangeBarView @JvmOverloads constructor(
         val w = right - left
         if (w <= 0f) return
 
+        // Riel de la barra
         rect.set(left, cy - half, right, cy + half)
         canvas.drawRoundRect(rect, half, half, trackPaint)
 
+        // Zona de rango ideal
+        val span = (maxScale - minScale).coerceAtLeast(1f)
         if (idealMax > idealMin) {
-            rect.set(left + w * idealMin / 100f, cy - half, left + w * idealMax / 100f, cy + half)
+            val zLeft = left + w * ((idealMin - minScale) / span).coerceIn(0f, 1f)
+            val zRight = left + w * ((idealMax - minScale) / span).coerceIn(0f, 1f)
+            rect.set(zLeft, cy - half, zRight, cy + half)
             canvas.drawRoundRect(rect, half, half, zonePaint)
         }
-        if (value >= 0f) {
-            val x = left + w * value / 100f
+
+        // Marcador del valor actual (Estrictamente clamped dentro de [left, right] para evitar desbordamientos)
+        if (value >= minScale) {
+            val fraction = ((value - minScale) / span).coerceIn(0f, 1f)
+            val x = (left + w * fraction).coerceIn(left, right)
             markerPaint.color = markerColor
-            canvas.drawCircle(x, cy, dp(9f), markerPaint)
-            canvas.drawCircle(x, cy, dp(9f), ringPaint)
+            canvas.drawCircle(x, cy, dp(8f), markerPaint)
+            canvas.drawCircle(x, cy, dp(8f), ringPaint)
         }
     }
 

@@ -110,9 +110,9 @@
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
 
-                <!-- ================= BENTO BOX GRID (ABOVE THE FOLD) ================= -->
+                <!-- ================= BENTO BOX GRID PERFECTO Y SIMÉTRICO ================= -->
 
-                <!-- Fila Bento 1: Medidor de Humedad Principal + Tarjetas Térmicas -->
+                <!-- Fila Bento 1: Medidor de Humedad Principal (Izq) + Temp Ambiente Completa (Der) -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -120,7 +120,7 @@
                     android:baselineAligned="false"
                     android:orientation="horizontal">
 
-                    <!-- Bento Item 1: Gauge Medidor de Humedad de Suelo -->
+                    <!-- Bento Item 1: Medidor de Humedad de Suelo -->
                     <com.google.android.material.card.MaterialCardView
                         style="@style/Widget.Huerto.Card"
                         android:layout_width="0dp"
@@ -150,7 +150,7 @@
                             <com.huertointeligente.app.ui.widgets.GaugeView
                                 android:id="@+id/gauge"
                                 android:layout_width="match_parent"
-                                android:layout_height="140dp"
+                                android:layout_height="130dp"
                                 android:layout_marginTop="4dp" />
 
                             <TextView
@@ -173,34 +173,101 @@
                             <com.huertointeligente.app.ui.widgets.RangeBarView
                                 android:id="@+id/range_bar"
                                 android:layout_width="match_parent"
-                                android:layout_height="24dp"
+                                android:layout_height="22dp"
                                 android:layout_marginTop="6dp" />
                         </LinearLayout>
                     </com.google.android.material.card.MaterialCardView>
 
-                    <!-- Bento Column Right: Temp Aire & Temp Suelo -->
-                    <LinearLayout
+                    <!-- Bento Item 2: Temperatura Ambiente (Rediseñada para igualar altura y riqueza visual) -->
+                    <com.google.android.material.card.MaterialCardView
+                        style="@style/Widget.Huerto.Card"
                         android:layout_width="0dp"
                         android:layout_height="match_parent"
                         android:layout_marginStart="4dp"
-                        android:layout_weight="1"
-                        android:orientation="vertical">
+                        android:layout_weight="1">
 
-                        <include
-                            android:id="@+id/card_air_temp"
-                            layout="@layout/item_metric_card"
+                        <LinearLayout
                             android:layout_width="match_parent"
-                            android:layout_height="0dp"
-                            android:layout_weight="1" />
+                            android:layout_height="match_parent"
+                            android:gravity="center_horizontal"
+                            android:orientation="vertical"
+                            android:padding="16dp">
 
-                        <include
-                            android:id="@+id/card_soil_temp"
-                            layout="@layout/item_metric_card"
-                            android:layout_width="match_parent"
-                            android:layout_height="0dp"
-                            android:layout_marginTop="8dp"
-                            android:layout_weight="1" />
-                    </LinearLayout>
+                            <!-- Encabezado de la tarjeta -->
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal">
+
+                                <ImageView
+                                    android:layout_width="24dp"
+                                    android:layout_height="24dp"
+                                    android:importantForAccessibility="no"
+                                    android:src="@drawable/ic_sun"
+                                    app:tint="@color/metric_air_temp" />
+
+                                <TextView
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="6dp"
+                                    android:layout_weight="1"
+                                    android:text="@string/air_temp"
+                                    android:textAppearance="?attr/textAppearanceBodyMedium"
+                                    android:textColor="@color/text_primary"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <!-- Valor térmico en grande -->
+                            <TextView
+                                android:id="@+id/tv_temp_value"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="10dp"
+                                android:text="@string/dash"
+                                android:textAppearance="@style/TextAppearance.Huerto.Value"
+                                android:textColor="@color/text_primary"
+                                android:textSize="32sp" />
+
+                            <!-- Pill de Estado Térmico -->
+                            <TextView
+                                android:id="@+id/tv_temp_status"
+                                style="@style/Widget.Huerto.Pill"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:text="@string/dash" />
+
+                            <View
+                                android:layout_width="0dp"
+                                android:layout_height="0dp"
+                                android:layout_weight="1" />
+
+                            <!-- Diagnóstico Climático & Rango Térmico -->
+                            <TextView
+                                android:id="@+id/tv_clima_estado"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:gravity="center"
+                                android:textAppearance="?attr/textAppearanceTitleSmall"
+                                android:textColor="@color/brand"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/tv_temp_range"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:gravity="center"
+                                android:textAppearance="?attr/textAppearanceBodySmall"
+                                android:textColor="@color/text_secondary" />
+
+                            <com.huertointeligente.app.ui.widgets.RangeBarView
+                                android:id="@+id/range_bar_temp"
+                                android:layout_width="match_parent"
+                                android:layout_height="22dp"
+                                android:layout_marginTop="6dp" />
+                        </LinearLayout>
+                    </com.google.android.material.card.MaterialCardView>
                 </LinearLayout>
 
                 <!-- Fila Bento 2: Humedad Aire + Estrés Hídrico (VPD) -->
@@ -228,9 +295,9 @@
                         android:layout_weight="1" />
                 </LinearLayout>
 
-                <!-- ================= DEEP DIVE ANALYTICS (DEBAJO DEL BENTO) ================= -->
+                <!-- ================= ANALYTICS Y DISPOSITIVO ================= -->
 
-                <!-- Gráfico Detallado 24h & Análisis Profundo -->
+                <!-- Gráfico Detallado 24h -->
                 <com.google.android.material.card.MaterialCardView
                     style="@style/Widget.Huerto.Card"
                     android:layout_width="match_parent"
