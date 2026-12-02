@@ -15,8 +15,12 @@ android {
         applicationId = "com.huertointeligente.app"
         minSdk = 28
         targetSdk = 34
-        versionCode = 19
-        versionName = "1.9.0"
+        versionCode = 21
+        versionName = "1.9.3"
+
+        ndk {
+            abiFilters.addAll(setOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64"))
+        }
 
         val localProperties = Properties()
         val localPropertiesFile = rootProject.file("local.properties")
@@ -30,6 +34,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
